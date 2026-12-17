@@ -1,0 +1,106 @@
+name: repair-edgetunnel
+
+on:
+  workflow_dispatch:
+
+env:
+  WORKER: edgetunnel-worker
+  HOST: yzj666.ccwu.cc
+  SUB_TOKEN: 3d72e96b1d3cc29f1f26c764fc5bc50c
+  ZONE_ID: df5b5fbf9eb299c02c4caf6f6ae05471
+
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch upstream worker
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/cmliu/edgetunnel/main/_worker.js -o new_worker.js
+          test "$(wc -c < new_worker.js)" -gt 100000
+          cp new_worker.js /tmp/check.mjs
+          node --check /tmp/check.mjs
+          grep -o "const Version = '[^']*'" new_worker.js | head -1 || true
+
+      - name: Build metadata
+        env:
+          ADMIN_PASS: ${{ secrets.ADMIN_PASS }}
+        run: |
+          python3 -c "import json,os;print(json.dumps({'main_module':'index.js','compatibility_date':'2025-11-04','bindings':[{'type':'plain_text','name':'ADMIN','text':os.environ['ADMIN_PASS']},{'type':'kv_namespace','name':'KV','namespace_id':'ebddae875f1942e0b5ce500b66bd956e'}]}))" > meta.json
+
+      - name: Preflight domain edit permission
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          BASE="https://api.cloudflare.com/client/v4"
+          auth="Authorization: Bearer $CF_API_TOKEN"
+          code=$(curl -sS -o /tmp/probe.json -w '%{http_code}' -X DELETE "$BASE/accounts/$CF_ACCOUNT_ID/workers/domains/0000000000000000000000000000000000000000" -H "$auth")
+          echo "probe HTTP $code"
+          head -c 1000 /tmp/probe.json; echo
+          if [ "$code" != "404" ] && [ "$code" != "400" ]; then
+            echo "::error::domain edit permission check failed (HTTP $code)"
+            exit 1
+          fi
+
+      - name: Remove old domain binding and broken script
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          BASE="https://api.cloudflare.com/client/v4"
+          auth="Authorization: Bearer $CF_API_TOKEN"
+          curl -fsS "$BASE/accounts/$CF_ACCOUNT_ID/workers/domains" -H "$auth" -o /tmp/domains.json
+          python3 -c "import json; d=json.load(open('/tmp/domains.json')); print('success=',d.get('success'),'errors=',d.get('errors')); [print(x.get('id'),x.get('hostname'),x.get('service')) for x in d.get('result') or []]"
+          ids=$(python3 -c "import json; d=json.load(open('/tmp/domains.json')); print('\\n'.join(x['id'] for x in d.get('result') or [] if x.get('hostname')=='yzj666.ccwu.cc'))")
+          for id in $ids; do
+            echo "delete domain $id"
+            curl -fsS -X DELETE "$BASE/accounts/$CF_ACCOUNT_ID/workers/domains/$id" -H "$auth" -o /tmp/del_domain.json
+            head -c 500 /tmp/del_domain.json; echo
+          done
+          echo "delete script $WORKER"
+          curl -fsS -X DELETE "$BASE/accounts/$CF_ACCOUNT_ID/workers/scripts/$WORKER" -H "$auth" -o /tmp/del_script.json
+          head -c 500 /tmp/del_script.json; echo
+
+      - name: Deploy script
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          BASE="https://api.cloudflare.com/client/v4"
+          auth="Authorization: Bearer $CF_API_TOKEN"
+          curl -fsS -X PUT "$BASE/accounts/$CF_ACCOUNT_ID/workers/scripts/$WORKER" -H "$auth" -F "metadata=@meta.json;type=application/json" -F "index.js=@new_worker.js;type=application/javascript+module;filename=index.js" -o /tmp/deploy.json
+          head -c 1000 /tmp/deploy.json; echo
+
+      - name: Bind custom domain
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          BASE="https://api.cloudflare.com/client/v4"
+          auth="Authorization: Bearer $CF_API_TOKEN"
+          payload="{\"environment\":\"production\",\"hostname\":\"$HOST\",\"service\":\"$WORKER\",\"zone_id\":\"$ZONE_ID\"}"
+          curl -sS -X PUT "$BASE/accounts/$CF_ACCOUNT_ID/workers/domains" -H "$auth" -H 'Content-Type: application/json' --data "$payload" -o /tmp/domain_put.json
+          head -c 1500 /tmp/domain_put.json; echo
+          python3 -c "import json; d=json.load(open('/tmp/domain_put.json')); print('success', d.get('success'), 'errors', d.get('errors')); [print(x) for x in d.get('result') or []]; raise SystemExit(0 if d.get('success') else 1)"
+
+      - name: Health check
+        env:
+          HOST: yzj666.ccwu.cc
+          SUB_TOKEN: 3d72e96b1d3cc29f1f26c764fc5bc50c
+        run: |
+          set +e
+          for i in $(seq 1 12); do
+            sleep 10
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://$HOST/login" || true)
+            sub=$(curl -s "https://$HOST/sub?token=$SUB_TOKEN&b64" | base64 -d 2>/dev/null | grep -c "vless://" || true)
+            echo "try $i: login=$code vless=$sub"
+            if [ "$code" = "200" ] && [ "$sub" -gt 0 ]; then exit 0; fi
+          done
+          echo "::error::health check failed"
+          exit 1
