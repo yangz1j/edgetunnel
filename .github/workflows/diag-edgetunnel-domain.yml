@@ -1,0 +1,39 @@
+name: diag-edgetunnel-domain
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect Cloudflare worker domains and DNS
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          set +e
+          BASE="https://api.cloudflare.com/client/v4"
+          auth="Authorization: Bearer $CF_API_TOKEN"
+
+          echo "== workers/domains =="
+          curl -sS "$BASE/accounts/$CF_ACCOUNT_ID/workers/domains" -H "$auth" | python3 -c "import json,sys; d=json.load(sys.stdin); print('success=',d.get('success'),'errors=',d.get('errors')); [print({k:x.get(k) for k in ('id','hostname','service','environment','zone_id')}) for x in d.get('result') or []]" || true
+
+          echo "== workers/scripts =="
+          curl -sS "$BASE/accounts/$CF_ACCOUNT_ID/workers/scripts" -H "$auth" | python3 -c "import json,sys; d=json.load(sys.stdin); print('success=',d.get('success'),'errors=',d.get('errors')); [print(x.get('id'),x.get('modified_on')) for x in d.get('result') or []]" || true
+
+          echo "== pages projects =="
+          curl -sS "$BASE/accounts/$CF_ACCOUNT_ID/pages/projects?per_page=100" -H "$auth" | python3 -c "import json,sys; d=json.load(sys.stdin); print('success=',d.get('success'),'errors=',d.get('errors')); [print(p.get('name'),p.get('subdomain'),p.get('domains')) for p in d.get('result') or []]" || true
+
+          echo "== pages yzj-oo domains =="
+          curl -sS "$BASE/accounts/$CF_ACCOUNT_ID/pages/projects/yzj-oo/domains" -H "$auth" | python3 -c "import json,sys; d=json.load(sys.stdin); print('success=',d.get('success'),'errors=',d.get('errors')); [print(x.get('name'),x.get('status')) for x in d.get('result') or []]" || true
+
+          echo "== zone lookup =="
+          curl -sS "$BASE/zones?name=yzj666.ccwu.cc" -H "$auth" | python3 -c "import json,sys; d=json.load(sys.stdin); print('success=',d.get('success'),'errors=',d.get('errors')); [print(x.get('id'),x.get('name'),x.get('status')) for x in d.get('result') or []]" || true
+
+          echo "== zone dns yzj666 =="
+          curl -sS "$BASE/zones/df5b5fbf9eb299c02c4caf6f6ae05471/dns_records?name=yzj666.ccwu.cc" -H "$auth" | python3 -c "import json,sys; d=json.load(sys.stdin); print('success=',d.get('success'),'errors=',d.get('errors')); [print(x.get('id'),x.get('type'),x.get('name'),x.get('content'),x.get('proxied')) for x in d.get('result') or []]" || true
+
+          echo "== public HTTP =="
+          echo "login: $(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 https://yzj666.ccwu.cc/login || true)"
