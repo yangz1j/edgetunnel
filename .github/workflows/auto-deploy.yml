@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: "37 4 * * *"
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/auto-deploy.yml"
+      - ".github/patches/force-proxyip.py"
 
 permissions:
   contents: write
@@ -28,6 +32,12 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/cmliu/edgetunnel/main/_worker.js -o new_worker.js
           ls -l new_worker.js
           grep -o "const Version = '[^']*'" new_worker.js | head -1 || true
+
+      - name: Apply stealth patch
+        run: |
+          cp new_worker.js upstream_worker.js
+          python3 .github/patches/force-proxyip.py new_worker.js
+          grep -q 'ctx强制反代' new_worker.js
 
       - name: Sanity check
         run: |
@@ -140,8 +150,8 @@ jobs:
       - name: Record deployed version
         if: success()
         run: |
-          if cmp -s new_worker.js _worker.js; then exit 0; fi
-          cp new_worker.js _worker.js
+          if cmp -s upstream_worker.js _worker.js; then exit 0; fi
+          cp upstream_worker.js _worker.js
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add _worker.js

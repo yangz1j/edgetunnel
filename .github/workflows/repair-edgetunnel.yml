@@ -14,10 +14,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+
       - name: Fetch upstream worker
         run: |
           set -euo pipefail
           curl -fsSL https://raw.githubusercontent.com/cmliu/edgetunnel/main/_worker.js -o new_worker.js
+          python3 .github/patches/force-proxyip.py new_worker.js
+          grep -q 'ctx强制反代' new_worker.js
           test "$(wc -c < new_worker.js)" -gt 100000
           cp new_worker.js /tmp/check.mjs
           node --check /tmp/check.mjs
