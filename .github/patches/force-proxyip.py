@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Patch cmliu/edgetunnel worker to add an opt-in forceproxyip=1 mode.
 
-When enabled in a node query string, all TCP connections use the configured
-proxyIP path instead of trying direct first.  Without the parameter the
-worker behavior is unchanged.  The source is pinned by SHA-256.
+When enabled by a forceproxyip=1 path segment (or a query parameter for
+clients that send a real query string), all TCP connections use the configured
+proxyIP path instead of trying direct first.  Without the flag the worker
+behavior is unchanged.  The source is pinned by SHA-256.
 """
 import hashlib
 import pathlib
@@ -43,7 +44,8 @@ def main():
     old_snapshot = "\t\t反代上下文.反代兜底 = 启用反代兜底;\n\t};"
     new_snapshot = (
         "\t\t反代上下文.反代兜底 = 启用反代兜底;\n"
-        "\t\t反代上下文.强制反代 = searchParams.has('forceproxyip') && !!反代IP;\n"
+        "\t\t反代上下文.强制反代 = (searchParams.has('forceproxyip') || "
+        "/[\\/&]forceproxyip[.=](?:1|true|yes)(?:[\\/&]|$)/i.test(pathLower)) && !!反代IP;\n"
         "\t};"
     )
     src = replace_once(src, old_snapshot, new_snapshot, "context snapshot")
